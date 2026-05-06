@@ -8,7 +8,6 @@ const loggerOptions: LoggerOptions = {
     'TELEGRAM_BOT_TOKEN',
     'DB_PASSWORD',
     'ADMIN_API_KEY',
-    'AUTH0_AUDIENCE',
     'INTEGRATION_ENCRYPTION_KEY',
     '*.token',
     '*.bot_token',

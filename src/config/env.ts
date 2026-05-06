@@ -13,8 +13,6 @@ const envSchema = z.object({
   PORT: z.coerce.number().int().positive().default(3000),
   ADMIN_API_KEY: z.string().default(''),
   ADMIN_ALLOWED_ORIGINS: z.string().default(''),
-  AUTH0_ISSUER_BASE_URL: z.string().default(''),
-  AUTH0_AUDIENCE: z.string().default(''),
   INTEGRATION_ENCRYPTION_KEY: z.string().default(''),
   DB_HOST: z.string().default('localhost'),
   DB_PORT: z.coerce.number().int().positive().default(3306),
@@ -47,13 +45,6 @@ const envSchema = z.object({
     });
   }
 
-  if (!value.AUTH0_ISSUER_BASE_URL || !value.AUTH0_AUDIENCE) {
-    ctx.addIssue({
-      code: z.ZodIssueCode.custom,
-      path: ['AUTH0_ISSUER_BASE_URL'],
-      message: 'AUTH0_ISSUER_BASE_URL and AUTH0_AUDIENCE are required in production'
-    });
-  }
 });
 
 export const env = envSchema.parse(process.env);
