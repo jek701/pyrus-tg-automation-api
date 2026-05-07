@@ -9,7 +9,49 @@ interface PyrusCommentPacket extends RowDataPacket {
   pyrus_task_id: number;
 }
 
+export interface CommentRecord {
+  pyrus_comment_id: string;
+  pyrus_task_id: number;
+  author_type: string | null;
+  author_id: number | null;
+  author_name: string | null;
+  created_at_pyrus: Date | string | null;
+}
+
+interface CommentRecordPacket extends RowDataPacket, CommentRecord {}
+
 export class PyrusCommentsRepository {
+  async findLatestForTasks(integrationId: number, pyrusTaskIds: number[]): Promise<Map<number, CommentRecord>> {
+    if (pyrusTaskIds.length === 0) return new Map();
+    const placeholders = pyrusTaskIds.map(() => '?').join(',');
+    const [rows] = await pool.execute<CommentRecordPacket[]>(
+      `SELECT pc.pyrus_comment_id, pc.pyrus_task_id, pc.author_type, pc.author_id, pc.author_name, pc.created_at_pyrus
+       FROM pyrus_comments pc
+       INNER JOIN (
+         SELECT pyrus_task_id, MAX(created_at_pyrus) AS max_created
+         FROM pyrus_comments
+         WHERE integration_id = ? AND pyrus_task_id IN (${placeholders}) AND created_at_pyrus IS NOT NULL
+         GROUP BY pyrus_task_id
+       ) latest
+         ON latest.pyrus_task_id = pc.pyrus_task_id AND latest.max_created = pc.created_at_pyrus
+       WHERE pc.integration_id = ?`,
+      [integrationId, ...pyrusTaskIds, integrationId]
+    );
+
+    const map = new Map<number, CommentRecord>();
+    for (const row of rows) {
+      const id = Number(row.pyrus_task_id);
+      const existing = map.get(id);
+      if (!existing) {
+        map.set(id, row);
+        continue;
+      }
+      const newer = compareDates(row.created_at_pyrus, existing.created_at_pyrus);
+      if (newer > 0) map.set(id, row);
+    }
+    return map;
+  }
+
   async exists(integrationId: number, pyrusCommentId: string): Promise<boolean> {
     const [rows] = await pool.execute<PyrusCommentPacket[]>(
       `SELECT id, pyrus_comment_id, pyrus_task_id
@@ -53,6 +95,12 @@ export class PyrusCommentsRepository {
 function toDbDateTime(value: string | null): string | null {
   const date = parseDate(value);
   return date ? toMysqlDateTime(date) : null;
+}
+
+function compareDates(a: Date | string | null, b: Date | string | null): number {
+  const ta = a ? new Date(a).getTime() : 0;
+  const tb = b ? new Date(b).getTime() : 0;
+  return ta - tb;
 }
 
 function normalizeEventType(value: string | undefined): string {

@@ -8,6 +8,7 @@ import { TelegramTopicsRepository } from '../db/repositories/telegramTopics.repo
 import { logger } from '../utils/logger.js';
 import { safeErrorContext } from '../utils/safeError.js';
 import { CommentSyncService } from './commentSync.service.js';
+import { StaleTaskMonitorService } from './staleTaskMonitor.service.js';
 import { TaskSyncService } from './taskSync.service.js';
 import { PyrusTask } from '../types/pyrus.types.js';
 import { IntegrationSyncConfig } from '../types/integration.types.js';
@@ -19,7 +20,8 @@ export class SyncService {
     private readonly integrationsRepository = new IntegrationsRepository(),
     private readonly syncStateRepository = new SyncStateRepository(),
     private readonly telegramTopicsRepository = new TelegramTopicsRepository(),
-    private readonly syncLogsRepository = new SyncLogsRepository()
+    private readonly syncLogsRepository = new SyncLogsRepository(),
+    private readonly staleTaskMonitor = new StaleTaskMonitorService()
   ) {}
 
   async runOnce(): Promise<void> {
@@ -78,6 +80,7 @@ export class SyncService {
     try {
       await this.syncUpdatedTasks(integration, pyrusClient, taskSyncService);
       await this.syncExistingTopicComments(integration, commentSyncService);
+      await this.staleTaskMonitor.runForIntegration(integration, telegramClient);
       logger.info({ integrationId: integration.id }, 'Integration sync finished');
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown integration sync error';

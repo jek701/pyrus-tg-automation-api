@@ -4,6 +4,7 @@ import { ensureApplicationTables } from './db/migrations.js';
 import { assertDbConnection } from './db/pool.js';
 import { adminCors } from './middleware/cors.js';
 import { createIntegrationsRouter } from './routes/integrations.routes.js';
+import { createTopicIconsRouter } from './routes/topicIcons.routes.js';
 import { SyncService } from './services/sync.service.js';
 import { logger } from './utils/logger.js';
 
@@ -22,6 +23,7 @@ export async function createApp(): Promise<express.Express> {
   });
 
   app.use('/api', createIntegrationsRouter());
+  app.use('/api', createTopicIconsRouter());
 
   return app;
 }

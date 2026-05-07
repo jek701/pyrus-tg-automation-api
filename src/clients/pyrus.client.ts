@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { PyrusTask, PyrusTaskListResponse } from '../types/pyrus.types.js';
 import { logger } from '../utils/logger.js';
 import { safeErrorContext } from '../utils/safeError.js';
+import { toPyrusDateTime } from '../utils/dates.js';
 
 export interface PyrusClientConfig {
   apiBaseUrl: string;
@@ -67,8 +68,8 @@ export class PyrusClient {
   }): Promise<PyrusTaskListResponse> {
     const params: Record<string, string | number> = { item_count: input.limit, group_item_count: input.limit };
     if (input.cursor) params.cursor = input.cursor;
-    if (input.modifiedBefore && this.config.taskListId) params.modified_before = input.modifiedBefore;
-    if (input.modifiedSince && this.config.taskListId) params.modified_after = input.modifiedSince;
+    if (input.modifiedBefore && this.config.taskListId) params.modified_before = toPyrusDateTime(input.modifiedBefore);
+    if (input.modifiedSince && this.config.taskListId) params.modified_after = toPyrusDateTime(input.modifiedSince);
 
     const url = this.config.taskListId ? `/lists/${this.config.taskListId}/tasks` : '/inbox';
     const data = await this.request<unknown>({ method: 'GET', url, params });

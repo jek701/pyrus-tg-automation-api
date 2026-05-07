@@ -8,6 +8,22 @@ interface PyrusTaskPacket extends RowDataPacket {
   last_modified_at?: Date | string | null;
 }
 
+export interface OpenTaskRow {
+  pyrus_task_id: number;
+  pyrus_form_id: number | null;
+  subject: string | null;
+  author_type: string | null;
+  author_id: number | null;
+  author_name: string | null;
+  responsible_type: string | null;
+  responsible_id: number | null;
+  responsible_name: string | null;
+  task_created_at: Date | string | null;
+  last_modified_at: Date | string | null;
+}
+
+interface OpenTaskPacket extends RowDataPacket, OpenTaskRow {}
+
 export class PyrusTasksRepository {
   async findById(integrationId: number, pyrusTaskId: number): Promise<PyrusTaskPacket | null> {
     const [rows] = await pool.execute<PyrusTaskPacket[]>(
@@ -15,6 +31,19 @@ export class PyrusTasksRepository {
       [integrationId, pyrusTaskId]
     );
     return rows[0] ?? null;
+  }
+
+  async listOpenForIntegration(integrationId: number): Promise<OpenTaskRow[]> {
+    const [rows] = await pool.execute<OpenTaskPacket[]>(
+      `SELECT pyrus_task_id, pyrus_form_id, subject,
+              author_type, author_id, author_name,
+              responsible_type, responsible_id, responsible_name,
+              task_created_at, last_modified_at
+       FROM pyrus_tasks
+       WHERE integration_id = ? AND (is_closed = 0 OR is_closed IS NULL)`,
+      [integrationId]
+    );
+    return rows;
   }
 
   async upsert(integrationId: number, task: NormalizedPyrusTask): Promise<void> {

@@ -15,6 +15,63 @@ const watchRuleSchema = z.object({
   is_enabled: z.boolean().default(true)
 });
 
+const staleResponderSchema = z.object({
+  responder_type: z.enum(['user', 'role', 'form']),
+  pyrus_entity_id: z.number().int().positive(),
+  name: z.string().trim().max(255).nullable().optional()
+});
+
+const staleReplyRuleSchema = z.object({
+  id: z.number().int().positive().optional(),
+  threshold_amount: z.number().int().positive(),
+  threshold_unit: z.enum(['minutes', 'hours', 'days']),
+  is_enabled: z.boolean().default(true),
+  responders: z.array(staleResponderSchema).min(1)
+});
+
+const ALLOWED_TOPIC_ICON_COLORS = new Set([7322096, 16766590, 13338331, 9367192, 16749490, 16478047]);
+
+const staleAlertsSchema = z
+  .object({
+    topic_name: z.string().trim().min(1).max(128).default('Not answered tasks'),
+    icon_color: z.number().int().nullable().optional(),
+    icon_custom_emoji_id: z.string().trim().max(64).nullable().optional()
+  })
+  .superRefine((value, ctx) => {
+    if (typeof value.icon_color === 'number' && !ALLOWED_TOPIC_ICON_COLORS.has(value.icon_color)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['icon_color'], message: 'Unsupported color' });
+    }
+  });
+
+const topicIconRuleSchema = z
+  .object({
+    match_type: z.enum(['user', 'role', 'form', 'field']),
+    pyrus_entity_id: z.number().int().positive(),
+    match_field_choice_id: z.number().int().positive().nullable().optional(),
+    name: z.string().trim().max(255).nullable().optional(),
+    icon_color: z.number().int().nullable().optional(),
+    icon_custom_emoji_id: z.string().trim().max(64).nullable().optional(),
+    sort_order: z.number().int().min(0).default(0),
+    is_enabled: z.boolean().default(true)
+  })
+  .superRefine((value, ctx) => {
+    const hasColor = typeof value.icon_color === 'number';
+    const hasEmoji = typeof value.icon_custom_emoji_id === 'string' && value.icon_custom_emoji_id.length > 0;
+    if (!hasColor && !hasEmoji) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['icon_color'], message: 'Pick a color or a custom emoji' });
+    }
+    if (hasColor && !ALLOWED_TOPIC_ICON_COLORS.has(value.icon_color as number)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['icon_color'], message: 'Unsupported color' });
+    }
+    if (value.match_type === 'field' && !value.match_field_choice_id) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['match_field_choice_id'],
+        message: 'Choice ID is required for field rules'
+      });
+    }
+  });
+
 const createIntegrationSchema = z.object({
   name: z.string().trim().min(1).max(255),
   pyrus: z.object({
@@ -29,7 +86,10 @@ const createIntegrationSchema = z.object({
     topic_prefix: z.string().trim().min(1).max(64).default('Pyrus'),
     disable_notification: z.boolean().default(false)
   }),
-  watch_rules: z.array(watchRuleSchema).default([])
+  stale_alerts: staleAlertsSchema.default({ topic_name: 'Not answered tasks' }),
+  watch_rules: z.array(watchRuleSchema).default([]),
+  stale_reply_rules: z.array(staleReplyRuleSchema).default([]),
+  topic_icon_rules: z.array(topicIconRuleSchema).default([])
 });
 
 const updateIntegrationSchema = z.object({
@@ -51,7 +111,21 @@ const updateIntegrationSchema = z.object({
       disable_notification: z.boolean().optional()
     })
     .optional(),
-  watch_rules: z.array(watchRuleSchema).optional()
+  stale_alerts: z
+    .object({
+      topic_name: z.string().trim().min(1).max(128).optional(),
+      icon_color: z.number().int().nullable().optional(),
+      icon_custom_emoji_id: z.string().trim().max(64).nullable().optional()
+    })
+    .superRefine((value, ctx) => {
+      if (typeof value.icon_color === 'number' && !ALLOWED_TOPIC_ICON_COLORS.has(value.icon_color)) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['icon_color'], message: 'Unsupported color' });
+      }
+    })
+    .optional(),
+  watch_rules: z.array(watchRuleSchema).optional(),
+  stale_reply_rules: z.array(staleReplyRuleSchema).optional(),
+  topic_icon_rules: z.array(topicIconRuleSchema).optional()
 });
 
 const listQuerySchema = z.object({
@@ -144,15 +218,45 @@ export function createIntegrationsRouter(
           topicPrefix: parsed.data.telegram.topic_prefix,
           disableNotification: parsed.data.telegram.disable_notification
         },
+        staleAlerts: {
+          topicName: parsed.data.stale_alerts.topic_name,
+          iconColor: typeof parsed.data.stale_alerts.icon_color === 'number' ? parsed.data.stale_alerts.icon_color : null,
+          iconCustomEmojiId: parsed.data.stale_alerts.icon_custom_emoji_id || null
+        },
         watchRules: parsed.data.watch_rules.map((rule) => ({
           ruleType: rule.rule_type,
           pyrusEntityId: rule.pyrus_entity_id,
           name: rule.name ?? null
+        })),
+        staleReplyRules: parsed.data.stale_reply_rules.map((rule) => ({
+          ...(rule.id ? { id: rule.id } : {}),
+          thresholdAmount: rule.threshold_amount,
+          thresholdUnit: rule.threshold_unit,
+          isEnabled: rule.is_enabled,
+          responders: rule.responders.map((responder) => ({
+            responderType: responder.responder_type,
+            pyrusEntityId: responder.pyrus_entity_id,
+            name: responder.name ?? null
+          }))
+        })),
+        topicIconRules: parsed.data.topic_icon_rules.map((rule, index) => ({
+          matchType: rule.match_type,
+          pyrusEntityId: rule.pyrus_entity_id,
+          matchFieldChoiceId: rule.match_field_choice_id ?? null,
+          name: rule.name ?? null,
+          iconColor: typeof rule.icon_color === 'number' ? rule.icon_color : null,
+          iconCustomEmojiId: rule.icon_custom_emoji_id || null,
+          sortOrder: rule.sort_order ?? index,
+          isEnabled: rule.is_enabled
         }))
       });
 
       const full = await integrationsRepository.findAdminViewById(created.id);
-      res.status(201).json({ integration: full ? toAdminDto(full) : toAdminDto({ ...created, watch_rules: [] }) });
+      res.status(201).json({
+        integration: full
+          ? toAdminDto(full)
+          : toAdminDto({ ...created, watch_rules: [], stale_reply_rules: [], topic_icon_rules: [] })
+      });
     } catch (error) {
       handleMutationError(error, res, 'failed_to_create_integration');
     }
@@ -199,6 +303,42 @@ export function createIntegrationsRouter(
           ruleType: rule.rule_type,
           pyrusEntityId: rule.pyrus_entity_id,
           name: rule.name ?? null,
+          isEnabled: rule.is_enabled
+        }));
+      }
+      if (body.data.stale_alerts) {
+        const staleAlerts: NonNullable<UpdateIntegrationInput['staleAlerts']> = {};
+        if (body.data.stale_alerts.topic_name !== undefined) staleAlerts.topicName = body.data.stale_alerts.topic_name;
+        if (Object.hasOwn(body.data.stale_alerts, 'icon_color')) {
+          staleAlerts.iconColor = typeof body.data.stale_alerts.icon_color === 'number' ? body.data.stale_alerts.icon_color : null;
+        }
+        if (Object.hasOwn(body.data.stale_alerts, 'icon_custom_emoji_id')) {
+          staleAlerts.iconCustomEmojiId = body.data.stale_alerts.icon_custom_emoji_id || null;
+        }
+        if (Object.keys(staleAlerts).length > 0) updateInput.staleAlerts = staleAlerts;
+      }
+      if (body.data.stale_reply_rules) {
+        updateInput.staleReplyRules = body.data.stale_reply_rules.map((rule) => ({
+          ...(rule.id ? { id: rule.id } : {}),
+          thresholdAmount: rule.threshold_amount,
+          thresholdUnit: rule.threshold_unit,
+          isEnabled: rule.is_enabled,
+          responders: rule.responders.map((responder) => ({
+            responderType: responder.responder_type,
+            pyrusEntityId: responder.pyrus_entity_id,
+            name: responder.name ?? null
+          }))
+        }));
+      }
+      if (body.data.topic_icon_rules) {
+        updateInput.topicIconRules = body.data.topic_icon_rules.map((rule, index) => ({
+          matchType: rule.match_type,
+          pyrusEntityId: rule.pyrus_entity_id,
+          matchFieldChoiceId: rule.match_field_choice_id ?? null,
+          name: rule.name ?? null,
+          iconColor: typeof rule.icon_color === 'number' ? rule.icon_color : null,
+          iconCustomEmojiId: rule.icon_custom_emoji_id || null,
+          sortOrder: rule.sort_order ?? index,
           isEnabled: rule.is_enabled
         }));
       }
@@ -305,11 +445,40 @@ function toAdminDto(integration: IntegrationAdminView): Record<string, unknown> 
       disable_notification: Boolean(integration.telegram_disable_notification),
       has_bot_token: true
     },
+    stale_alerts: {
+      topic_name: integration.stale_alerts_topic_name,
+      thread_id: integration.stale_alerts_thread_id,
+      icon_color: integration.stale_alerts_icon_color,
+      icon_custom_emoji_id: integration.stale_alerts_icon_custom_emoji_id
+    },
     watch_rules: integration.watch_rules.map((rule) => ({
       id: rule.id,
       rule_type: rule.rule_type,
       pyrus_entity_id: rule.pyrus_entity_id,
       name: rule.name,
+      is_enabled: Boolean(rule.is_enabled)
+    })),
+    stale_reply_rules: integration.stale_reply_rules.map((rule) => ({
+      id: rule.id,
+      threshold_amount: rule.threshold_amount,
+      threshold_unit: rule.threshold_unit,
+      is_enabled: Boolean(rule.is_enabled),
+      responders: rule.responders.map((responder) => ({
+        id: responder.id,
+        responder_type: responder.responder_type,
+        pyrus_entity_id: responder.pyrus_entity_id,
+        name: responder.name
+      }))
+    })),
+    topic_icon_rules: integration.topic_icon_rules.map((rule) => ({
+      id: rule.id,
+      match_type: rule.match_type,
+      pyrus_entity_id: rule.pyrus_entity_id,
+      match_field_choice_id: rule.match_field_choice_id,
+      name: rule.name,
+      icon_color: rule.icon_color,
+      icon_custom_emoji_id: rule.icon_custom_emoji_id,
+      sort_order: rule.sort_order,
       is_enabled: Boolean(rule.is_enabled)
     })),
     created_at: integration.created_at,

@@ -21,14 +21,35 @@ export class TelegramClient {
     this.bot = new Telegraf(config.botToken);
   }
 
-  async createForumTopic(chatId: string, topicName: string): Promise<TelegramTopic> {
+  async createForumTopic(
+    chatId: string,
+    topicName: string,
+    options: { iconColor?: number | null; iconCustomEmojiId?: string | null } = {}
+  ): Promise<TelegramTopic> {
     const name = truncateTopicName(topicName);
-    const result = await this.callWithRateLimit(() => this.bot.telegram.createForumTopic(chatId, name));
+    const extra: Record<string, number | string> = {};
+    if (typeof options.iconColor === 'number') extra.icon_color = options.iconColor;
+    if (options.iconCustomEmojiId) extra.icon_custom_emoji_id = options.iconCustomEmojiId;
+
+    const result = await this.callWithRateLimit(() =>
+      this.bot.telegram.createForumTopic(chatId, name, extra as Parameters<typeof this.bot.telegram.createForumTopic>[2])
+    );
     return {
       chatId,
       threadId: result.message_thread_id,
       name
     };
+  }
+
+  async getForumTopicIconStickers(): Promise<Array<{ customEmojiId: string; emoji: string | null; fileId: string }>> {
+    const stickers = await this.callWithRateLimit(() => this.bot.telegram.getForumTopicIconStickers());
+    return stickers
+      .filter((sticker): sticker is typeof sticker & { custom_emoji_id: string } => Boolean(sticker.custom_emoji_id))
+      .map((sticker) => ({
+        customEmojiId: sticker.custom_emoji_id,
+        emoji: sticker.emoji ?? null,
+        fileId: sticker.file_id
+      }));
   }
 
   async sendMessage(chatId: string, threadId: number, html: string): Promise<SentTelegramMessage> {

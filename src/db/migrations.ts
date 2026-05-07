@@ -41,7 +41,118 @@ export async function ensureApplicationTables(): Promise<void> {
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
 
+  await pool.execute(`
+    CREATE TABLE IF NOT EXISTS integration_stale_reply_rules (
+      id BIGINT UNSIGNED PRIMARY KEY AUTO_INCREMENT,
+      integration_id BIGINT UNSIGNED NOT NULL,
+      threshold_amount INT NOT NULL,
+      threshold_unit ENUM('minutes','hours','days') NOT NULL,
+      is_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      CONSTRAINT fk_stale_rules_integration
+        FOREIGN KEY (integration_id)
+        REFERENCES integration_accounts(id)
+        ON DELETE CASCADE,
+      INDEX idx_stale_rules_integration_enabled (integration_id, is_enabled)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  await pool.execute(`
+    CREATE TABLE IF NOT EXISTS integration_stale_reply_rule_responders (
+      id BIGINT UNSIGNED PRIMARY KEY AUTO_INCREMENT,
+      rule_id BIGINT UNSIGNED NOT NULL,
+      responder_type ENUM('user','role','form') NOT NULL,
+      pyrus_entity_id BIGINT NOT NULL,
+      name VARCHAR(255) NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT fk_stale_responders_rule
+        FOREIGN KEY (rule_id)
+        REFERENCES integration_stale_reply_rules(id)
+        ON DELETE CASCADE,
+      UNIQUE KEY uniq_stale_responder (rule_id, responder_type, pyrus_entity_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  await pool.execute(`
+    CREATE TABLE IF NOT EXISTS integration_stale_alerts_sent (
+      id BIGINT UNSIGNED PRIMARY KEY AUTO_INCREMENT,
+      integration_id BIGINT UNSIGNED NOT NULL,
+      rule_id BIGINT UNSIGNED NOT NULL,
+      pyrus_task_id BIGINT NOT NULL,
+      reference_at TIMESTAMP NOT NULL,
+      alerted_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT fk_stale_alert_integration
+        FOREIGN KEY (integration_id)
+        REFERENCES integration_accounts(id)
+        ON DELETE CASCADE,
+      CONSTRAINT fk_stale_alert_rule
+        FOREIGN KEY (rule_id)
+        REFERENCES integration_stale_reply_rules(id)
+        ON DELETE CASCADE,
+      UNIQUE KEY uniq_stale_alert (integration_id, rule_id, pyrus_task_id),
+      INDEX idx_stale_alerts_integration (integration_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  await addColumnIfMissing(
+    'integration_accounts',
+    'stale_alerts_topic_name',
+    "VARCHAR(128) NOT NULL DEFAULT 'Не отвеченные задачи'"
+  );
+  await addColumnIfMissing('integration_accounts', 'stale_alerts_thread_id', 'BIGINT NULL');
+  await addColumnIfMissing('integration_accounts', 'stale_alerts_icon_color', 'INT NULL');
+  await addColumnIfMissing('integration_accounts', 'stale_alerts_icon_custom_emoji_id', 'VARCHAR(64) NULL');
+  await addColumnIfMissing('integration_stale_alerts_sent', 'last_step', 'INT NOT NULL DEFAULT 0');
+
+  await pool.execute(`
+    CREATE TABLE IF NOT EXISTS integration_topic_icon_rules (
+      id BIGINT UNSIGNED PRIMARY KEY AUTO_INCREMENT,
+      integration_id BIGINT UNSIGNED NOT NULL,
+      match_type ENUM('user','role','form') NOT NULL,
+      pyrus_entity_id BIGINT NOT NULL,
+      name VARCHAR(255) NULL,
+      icon_color INT NULL,
+      icon_custom_emoji_id VARCHAR(64) NULL,
+      sort_order INT NOT NULL DEFAULT 0,
+      is_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      CONSTRAINT fk_topic_icon_rules_integration
+        FOREIGN KEY (integration_id)
+        REFERENCES integration_accounts(id)
+        ON DELETE CASCADE,
+      INDEX idx_topic_icon_rules_integration_enabled (integration_id, is_enabled, sort_order),
+      INDEX idx_topic_icon_rules_match (match_type, pyrus_entity_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  await ensureColumnDefinition(
+    'integration_topic_icon_rules',
+    'match_type',
+    "enum('user','role','form','field')",
+    "ENUM('user','role','form','field') NOT NULL"
+  );
+  await addColumnIfMissing('integration_topic_icon_rules', 'match_field_choice_id', 'BIGINT NULL');
+
   await ensureTenantColumns();
+}
+
+async function ensureColumnDefinition(
+  tableName: string,
+  columnName: string,
+  expectedTypePrefix: string,
+  fullDefinition: string
+): Promise<void> {
+  const [rows] = await pool.execute<Array<{ column_type: string } & import('mysql2').RowDataPacket>>(
+    `SELECT COLUMN_TYPE AS column_type
+     FROM information_schema.columns
+     WHERE table_schema = DATABASE() AND table_name = ? AND column_name = ?`,
+    [tableName, columnName]
+  );
+  const current = rows[0]?.column_type?.toLowerCase() ?? '';
+  if (current.startsWith(expectedTypePrefix.toLowerCase())) return;
+  await pool.execute(`ALTER TABLE \`${tableName}\` MODIFY COLUMN \`${columnName}\` ${fullDefinition}`);
 }
 
 async function ensureTenantColumns(): Promise<void> {

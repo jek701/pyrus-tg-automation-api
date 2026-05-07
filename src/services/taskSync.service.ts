@@ -4,6 +4,8 @@ import { PyrusTasksRepository } from '../db/repositories/pyrusTasks.repository.j
 import { RetryQueueRepository } from '../db/repositories/retryQueue.repository.js';
 import { TelegramMessagesRepository } from '../db/repositories/telegramMessages.repository.js';
 import { TelegramTopicsRepository } from '../db/repositories/telegramTopics.repository.js';
+import { TopicIconRuleRecord, TopicIconRulesRepository } from '../db/repositories/topicIconRules.repository.js';
+import { NormalizedPyrusTask } from '../types/pyrus.types.js';
 import { formatTaskClosedMessage, TASK_CLOSED_SYSTEM_TEXT } from '../formatters/pyrusTaskState.formatter.js';
 import { mapPyrusTask } from '../mappers/pyrusTask.mapper.js';
 import { logger } from '../utils/logger.js';
@@ -24,7 +26,8 @@ export class TaskSyncService {
     private readonly watchRulesService = new WatchRulesService(integrationId),
     private readonly initialTaskCardService = new InitialTaskCardService(integrationId, telegramClient),
     private readonly telegramMessagesRepository = new TelegramMessagesRepository(),
-    private readonly retryQueueRepository = new RetryQueueRepository()
+    private readonly retryQueueRepository = new RetryQueueRepository(),
+    private readonly topicIconRulesRepository = new TopicIconRulesRepository()
   ) {}
 
   async syncTask(taskId: number): Promise<'created' | 'exists' | 'skipped' | 'failed'> {
@@ -50,8 +53,10 @@ export class TaskSyncService {
     }
 
     const topicName = buildTopicName(task.id, task.subject, this.telegramTopicPrefix);
+    const iconRules = await this.topicIconRulesRepository.listEnabledForIntegration(this.integrationId);
+    const iconOptions = pickIcon(iconRules, task);
     try {
-      const topic = await this.telegramClient.createForumTopic(this.telegramChatId, topicName);
+      const topic = await this.telegramClient.createForumTopic(this.telegramChatId, topicName, iconOptions);
       await this.telegramTopicsRepository.create(this.integrationId, task.id, topic.chatId, topic.threadId, topic.name);
       logger.info({ taskId: task.id, threadId: topic.threadId }, 'Telegram topic created');
 
@@ -100,4 +105,75 @@ export class TaskSyncService {
     await this.telegramTopicsRepository.markClosed(this.integrationId, task.id, chatId);
     logger.info({ taskId: task.id, threadId }, 'Telegram topic marked closed for sync');
   }
+}
+
+function pickIcon(
+  rules: TopicIconRuleRecord[],
+  task: NormalizedPyrusTask
+): { iconColor?: number | null; iconCustomEmojiId?: string | null } {
+  for (const rule of rules) {
+    if (matchesTask(rule, task)) {
+      const result: { iconColor?: number | null; iconCustomEmojiId?: string | null } = {};
+      if (rule.iconColor !== null) result.iconColor = rule.iconColor;
+      if (rule.iconCustomEmojiId) result.iconCustomEmojiId = rule.iconCustomEmojiId;
+      return result;
+    }
+  }
+  return {};
+}
+
+function matchesTask(rule: TopicIconRuleRecord, task: NormalizedPyrusTask): boolean {
+  if (rule.matchType === 'form') {
+    return task.formId === rule.pyrusEntityId;
+  }
+  if (rule.matchType === 'user') {
+    return task.createdByUserId === rule.pyrusEntityId || task.assignedUserId === rule.pyrusEntityId;
+  }
+  if (rule.matchType === 'role') {
+    return task.createdByRoleId === rule.pyrusEntityId || task.assignedRoleId === rule.pyrusEntityId;
+  }
+  if (rule.matchType === 'field') {
+    if (rule.matchFieldChoiceId === null) return false;
+    const choices = collectFieldChoices(task.fields ?? [], rule.pyrusEntityId);
+    return choices.includes(rule.matchFieldChoiceId);
+  }
+  return false;
+}
+
+function collectFieldChoices(fields: unknown[], targetFieldId: number): number[] {
+  const result: number[] = [];
+  const stack: unknown[] = [...fields];
+  while (stack.length > 0) {
+    const item = stack.pop();
+    if (!item || typeof item !== 'object') continue;
+    const record = item as Record<string, unknown>;
+    if (Number(record.id) === targetFieldId) {
+      const value = record.value;
+      if (value && typeof value === 'object') {
+        const valueRecord = value as Record<string, unknown>;
+        const direct = Number(valueRecord.choice_id);
+        if (Number.isFinite(direct)) result.push(direct);
+        const arr = valueRecord.choice_ids;
+        if (Array.isArray(arr)) {
+          for (const id of arr) {
+            const num = Number(id);
+            if (Number.isFinite(num)) result.push(num);
+          }
+        }
+      }
+    }
+    const value = record.value;
+    if (value && typeof value === 'object') {
+      const valueRecord = value as Record<string, unknown>;
+      if (Array.isArray(valueRecord.fields)) stack.push(...valueRecord.fields);
+      if (Array.isArray(valueRecord.rows)) {
+        for (const row of valueRecord.rows) {
+          if (row && typeof row === 'object' && Array.isArray((row as Record<string, unknown>).cells)) {
+            stack.push(...((row as Record<string, unknown>).cells as unknown[]));
+          }
+        }
+      }
+    }
+  }
+  return result;
 }
